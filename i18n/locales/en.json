@@ -1,0 +1,14 @@
+{
+  "nav": {
+    "home": "Home",
+    "about": "About"
+  },
+  "home": {
+    "title": "Nuxt SSR template",
+    "lead": "Memory-only API/page degradation, i18n, SEO modules, optional explicit routing."
+  },
+  "about": {
+    "title": "About",
+    "body": "See README.md for routing modes and env flags."
+  }
+}

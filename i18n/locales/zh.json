@@ -1,0 +1,14 @@
+{
+  "nav": {
+    "home": "首页",
+    "about": "关于"
+  },
+  "home": {
+    "title": "Nuxt SSR 模板",
+    "lead": "内存级 API/页面降级、i18n、SEO 模块、可选显式路由。"
+  },
+  "about": {
+    "title": "关于",
+    "body": "路由模式与环境变量见 README.md。"
+  }
+}
