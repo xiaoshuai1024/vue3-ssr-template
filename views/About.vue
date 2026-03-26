@@ -4,3 +4,7 @@
     <p>{{ $t('about.body') }}</p>
   </section>
 </template>
+
+<script setup lang="ts">
+defineOptions({ name: 'AboutPageView' })
+</script>

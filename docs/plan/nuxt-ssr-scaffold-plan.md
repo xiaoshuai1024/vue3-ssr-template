@@ -1,7 +1,7 @@
 ---
 name: Nuxt SSR 脚手架设计计划
 overview: 自有 Nuxt 初始化工具：路由二选一；产品能力含 i18n、cache、SEO、CDN、API/页面降级（**内存缓存**、键含 lang/deviceType/url、**用户相关不缓存**；降级时 **响应头 + `?degraded=true`**，正常时 **无头无参**）；工程化与状态库同前。create-vue 不适用。
-todos: [{"id": "v1-matrix-g", "content": "v1 必测三组：G1 约定式无 i18n+双降级、G2 约定式+i18n+双降级、G3 显式+i18n+双降级（install/build/冒烟+降级路径）"}]
+todos: [{"id":"v1-matrix-g","content":"v1 必测三组：G1 约定式无 i18n+双降级、G2 约定式+i18n+双降级、G3 显式+i18n+双降级（install/build/冒烟+降级路径）"},{"id":"cli-m0-workspace","content":"M0：建立 pnpm workspace 结构（packages/create-*、templates/starter、template-parts、apps/playground 占位）"},{"id":"cli-m1-options","content":"M1：实现 CLI 选项 schema（单一真相）+ 交互 prompts + 非交互 flags（--defaults、--i18n、--seo、--cdn、--api-degrade、--page-degrade、--state=...）"},{"id":"cli-m2-generator","content":"M2：实现生成管道（copy → 条件删除 → 合并 package.json → 片段化注入 nuxt.config/modules）并覆盖路由二选一 + i18n + 双降级"},{"id":"cli-m3-upstream-sync","content":"M3：加入 scripts/sync-nuxt-baseline.mjs + Renovate/Dependabot（可选）+ 生成物抽样 build 门禁（对齐 G1–G3）"},{"id":"cli-m4-playground-dev","content":"M4：本地调试闭环：playground 生成/刷新 + dev 脚本；template:dev 渲染到临时目录并启动 Nuxt dev（推荐 A+B）"}]
 isProject: true
 ---
 
@@ -134,7 +134,7 @@ Nuxt **核心**提供 SSR/路由/构建等，**不**强制附带 ESLint、Pretti
 
 | 选项 | 内容 | 状态 |
 |------|------|------|
-| **A** | **冻结降级规范**：定死 **响应头名称**（如是否固定 `X-Degraded`）、**`degraded=true` 是 302 重定向还是 middleware 改写**、以及 **正常态下** 去 query 的 **唯一推荐路径**（避免双实现）。 | 待选 |
+| **A** | **冻结降级规范（已定稿）**：定死 **响应头名称**、**`degraded=true` 的跳转策略**、以及 **正常态下** 去 query 的 **唯一推荐路径**（避免双实现）；并引入“减压默认”以降低上游压力。 | **已冻结** |
 | **B** | **先实现脚手架 CLI**：最小 **`npx create-xxx`**（交互 + flag），能生成 **空 Nuxt SSR 基线** + 路由二选一，再逐项挂选项。 | 待选 |
 | **C** | **先实现「模板仓库」再包 CLI**：在 **单仓库** 内把 Nuxt + 降级/ i18n 等 **跑通**，CLI 只做拷贝与替换，降低工具链耦合。 | 待选 |
 | **D** | **锁定版本**：锁定 **Nuxt 大版本**、SEO/i18n 等 **模块名与 semver**，并写入计划或 lockfile 策略。 | 待选 |
@@ -144,6 +144,81 @@ Nuxt **核心**提供 SSR/路由/构建等，**不**强制附带 ESLint、Pretti
 
 ---
 
+### 选项 B：脚手架 CLI（推荐方案：A + B + baseline sync）
+
+目标：实现一个可发布的 `create-*` CLI，让用户在初始化时按向导/flag 选择功能组合；同时保证模板可持续跟随官方 Nuxt 初始化更新，并且在引入模板变量后仍可本地 `pnpm dev` 调试。
+
+#### 1) 仓库结构（pnpm workspace）
+
+- 新增 [pnpm-workspace.yaml](../../pnpm-workspace.yaml)
+- 新增 CLI 包：`packages/create-vue3-ssr/`（包名以最终发布为准）
+  - 入口：`src/index.ts`（或 `bin.mjs`）
+  - `package.json` 声明 `bin`，支持 `pnpm dlx create-vue3-ssr`
+- 模板目录：`templates/starter/`
+- 片段目录：`template-parts/`（按功能拆分：i18n、SEO、降级、路由模式等）
+- Playground（调试生成物）：`apps/playground/`
+
+> 单一真相：尽量避免“根目录参考 Nuxt 应用”和 `templates/starter` 两套逻辑长期分叉；推荐把能力沉淀到 `template-parts/` + 生成器动作映射，模板与 playground 都由同一套片段拼装。
+
+#### 2) 选项模型（单一真相）与交互
+
+- 在 CLI 内维护 `options.ts`（或 `options.schema.json`）：\n  - 每个选项的 `id`、类型（boolean/enum）、默认值\n  - 互斥与依赖校验（如 store 互斥、E2E 框架子选项等）\n  - 与“生成动作”的映射（增删文件、写入依赖、patch 配置）
+- 交互：无参数时按向导询问（顺序与本计划一致：项目名 → 路由模式 → 产品多选 → 工程化多选 → store）
+- 非交互：提供 `--defaults` 与完整 flags（`--i18n`、`--seo`、`--cdn`、`--api-degrade`、`--page-degrade`、`--state=pinia|none|vuex` 等）
+
+#### 3) 生成策略（copy + 条件删除 + 片段合并）
+
+推荐生成管道：
+
+1. `templates/starter/` 拷贝到目标目录
+2. 按选项做 **条件删除**（未选 Cypress 则删 `cypress/`、`cypress.config.ts` 等）
+3. 合并依赖与脚本（结构化读写 `package.json`）
+4. `nuxt.config.ts` 优先采用“片段化导入 + 少量插入位”而非 AST 合并（v1 降低复杂度）
+
+#### 4) 与官方 Nuxt minimal 保持更新（baseline sync）
+
+引入可重复的同步流程（脚本负责“发现差异”，人工负责“决策合并”）：
+
+- 增加脚本 `scripts/sync-nuxt-baseline.mjs`：\n  - 在临时目录运行 `pnpm dlx nuxi@latest init`（minimal）\n  - 保存快照到 `templates/starter/_upstream/`（或 `baseline/`）\n  - 输出 diff 指引（PR 审查合并）
+- 依赖升级：启用 Renovate/Dependabot 仅更新 `package.json` 与 `pnpm-lock.yaml`
+- 发布/合并门禁：抽样生成 fixture 项目并执行 `install → build`（对齐本计划的 G1–G3 思路）
+
+#### 5) 本地调试策略（推荐 A + B）
+
+- **A：Playground 应用（推荐）**\n  - CLI 在开发时可输出/刷新到 `apps/playground/`\n  - 根脚本 `pnpm dev:playground` → `pnpm --filter playground dev`\n  - 目的：最快验证“真实生成物”是否可跑、功能是否按选项组合生效
+- **B：template:dev 渲染调试（补充）**\n  - 当模板含变量（EJS/Handlebars）时，通过 `pnpm run template:dev` 渲染到临时目录并启动 Nuxt dev\n  - 目的：快速 debug 模板变量与片段拼装，不必每次生成新目录手动进入
+
+---
+
+### 选项 A：冻结降级规范（单一真相）
+
+目标：当上游故障时“能回退且可观测”，同时默认策略应**减轻上游压力**（避免故障期间打爆上游/自身）。
+
+#### 1) 可观测性（响应头）
+
+- 降级回退（返回 stale）时：**必须**设置 `X-Degraded: true`
+- 正常路径（非降级）时：**不**设置 `X-Degraded`
+
+#### 2) URL 与跳转策略（`degraded=true`）
+
+统一采用 **302 重定向**（而不是 middleware 改写 URL）：
+
+- SSR 渲染发生错误且本地命中缓存：**302 到同路径 `?degraded=true`**
+  - 目的：让用户侧 URL 可见，并让后续中间件直接返回缓存 HTML，避免重复渲染
+- 若请求已带 `degraded=true` 但本地**没有**可用缓存：**302 去掉 `degraded=true`**
+  - 目的：避免用户长期停留在“降级 URL”，并允许系统恢复后走正常渲染
+- 正常路径：URL **不**包含 `degraded=true`
+
+#### 3) 减轻上游压力的默认策略（API / 数据层）
+
+降级不是“无限重试”，默认应包含以下减压手段：
+
+- **Singleflight（请求合并）**：同一上游目标在并发高峰时只发起**一次**请求，其余请求复用同一 Promise 结果，避免雪崩
+- **Circuit breaker（熔断 + 退避）**：连续失败达到阈值后短时间内不再请求上游（指数退避、上限封顶），优先走 stale
+- **超时**：上游请求必须有明确 timeout（避免大量挂起连接占用资源）
+
+> 备注：v1 默认仍坚持“仅进程内内存，无外部依赖”。多实例不共享缓存属于已知限制。
+
 ### 历史：建议方向（仍可作为背景参考）
 
 1. **技术栈锁定为 Nuxt SSR**：把「可选项」设计进 **自有 `npx ...` CLI 或 monorepo 模板生成器**，输出标准 Nuxt 项目结构。
@@ -152,6 +227,48 @@ Nuxt **核心**提供 SSR/路由/构建等，**不**强制附带 ESLint、Pretti
 4. **组合测试**：至少验证「仅 i18n」「仅 SEO」「i18n + SEO + CDN」等组合的生成项目可安装、可构建；若启用 **API / 页面降级**，文档与示例需说明 **如何模拟后端故障** 与 **如何观察回退**，测试可只覆盖「有缓存 → 关后端 → 仍 200」的最短路径。
 5. **工程化组合**：验证「ESLint+Prettier」「仅 Vitest」「Vitest+Playwright」「Pinia+单测」等常见组合可 `pnpm install` / `pnpm build` / `pnpm test`（按勾选）。
 6. **状态库**：在 CLI 中保证 `none` / `pinia` / `vuex` 互斥；默认推荐文档指向 **Pinia**（Vue 3 官方推荐）。
+
+## 实现进度（与仓库同步）
+
+> 本节描述 **本仓库当前代码** 相对上文「目标 / 可选模块 / 下一步选项」的落地情况；随迭代更新。包管理与脚本约定以根目录 [README.md](../../README.md)、[CONTRIBUTING.md](../../CONTRIBUTING.md) 为准。
+>
+> **维护约定**：完成与本计划相关的开发后，应同步更新本节（及必要时文首 `todos`）。AI/IDE 助手的约定见 [AGENTS.md](../../AGENTS.md) 中的「计划文档同步」。
+
+### 总体定位
+
+- **已完成**：在 **单一 Nuxt 3 应用** 中实现计划里大部分 **运行时能力**（i18n、SEO、CDN 配置位、API/页面降级、路由双模式演示、ESLint/Prettier/Vitest、Cypress 脚本占位等），可 `pnpm install` / `pnpm dev` / `pnpm build`。
+- **未做 / 不等价**：计划中的 **自有脚手架 CLI**（按勾选生成不同目录树、`pnpm dlx create-xxx`）**尚未实现**；当前用 **环境变量**（如 `NUXT_ROUTING_MODE`）在同一仓库内切换行为，**不是**「生成期拷贝两套模板」。
+
+### 功能清单对照
+
+| 计划项 | 进度 | 说明 |
+|--------|------|------|
+| 路由：约定式 `pages/` vs 显式中央路由表 | **部分** | `NUXT_ROUTING_MODE=explicit` 时通过 `pages:extend` + `config/explicit-routes.ts` + `views/`；默认使用 `pages/`。非脚手架分岔，而是单仓开关。 |
+| **1** i18n + 配置 | **已做** | `@nuxtjs/i18n`，文案在 `i18n/locales/*.json`。 |
+| **2** Nuxt cache（通用） | **部分** | `routeRules` 等对 API 有缓存头约束；**未**单独做 ISR/全站路由级缓存策略文档化的一整套。 |
+| **3** SEO（robots、sitemap） | **已做** | `@nuxtjs/robots`、`@nuxtjs/sitemap`，`site.url` / `NUXT_PUBLIC_SITE_URL`。 |
+| **4** CDN 静态资源 | **已做** | `app.cdnURL`、`runtimeConfig.public.cdnUrl`，`.env.example` 含 `NUXT_APP_CDN_URL`。 |
+| **5** API 降级 | **已做** | `server/api/demo-proxy.get.ts`：内存缓存、失败回退、`X-Degraded`；含 singleflight / circuit breaker（演示）。 |
+| **6** 页面降级 | **已做** | `modules/degradation.ts`（成功渲染写 HTML 缓存）、`server/error-handler.ts`、`server/middleware/00-degraded-page-serve.ts`；键与「用户相关不缓存」见 `server/utils/degradation-key.ts`。 |
+| 工程化 ESLint / Prettier | **已做** | `@nuxt/eslint`、`eslint.config.mjs`、Prettier 配置、`pnpm run lint` / `format`。 |
+| 工程化单测 | **已做** | Vitest + `test/*.spec.ts`（示例）。 |
+| 工程化 E2E | **进行中** | `cypress`、`cypress.config.ts`、`pnpm run test:e2e*`，用例由并行工作流补全。 |
+| 状态 Pinia / Vuex / 无 | **部分** | `@pinia/nuxt` 已接入；**无**示例 `stores/`、**无** Vuex 分支；计划中的「四选一脚手架」未实现。 |
+| v1 矩阵 **G1–G3** | **未自动化** | 计划要求三组组合的 install/build/冒烟；当前**无**专门 CI 跑满三组，需**手工**切换 `NUXT_ROUTING_MODE` 与 i18n 场景验证。 |
+
+### 下一步选项（A–G）与代码状态
+
+| 选项 | 状态 |
+|------|------|
+| **A** 冻结降级规范 | 文档 **已冻结**（见上文「选项 A」）；实现与之一致，细节以代码为准。 |
+| **B** 脚手架 CLI | **未做**。 |
+| **C** 模板仓库再包 CLI | **部分**：单仓模板已具备，**CLI 包装**未做。 |
+| **D** 锁定版本 | **部分**：`pnpm-lock.yaml` + `packageManager` 已存在；**未**单独写「最低 Nuxt / Node」发布说明。 |
+| **E** 内存降级专项 | **已做**（与 **5/6** 合并进当前实现）。 |
+| **F** 测试与 Runbook | **部分**：有单测与降级 demo；**未**单独运维 Runbook 文档。 |
+| **G** v1 必测三组 | **未自动化**；见上表 G1–G3。 |
+
+> 注：脚手架 CLI 的推荐实现路线见上文「选项 B：脚手架 CLI（推荐方案：A + B + baseline sync）」。完成 CLI 里程碑后，应同步更新本节的 B/C/D/F/G 状态与实现细节链接。
 
 ## Brainstorm（开放想法、风险与可扩展方向）
 

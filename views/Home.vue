@@ -19,6 +19,8 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'HomePageView' })
+
 const { data: proxy } = await useFetch('/api/demo-proxy', {
   query: { upstream: '/get' },
   key: 'demo-proxy-home-explicit',

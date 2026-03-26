@@ -1,5 +1,7 @@
 import {
   buildDegradationKey,
+  getDeviceType,
+  getLang,
   isUserRelatedRequest,
 } from '../utils/degradation-key'
 import { apiResponseCache } from '../utils/degradation-cache'
@@ -26,7 +28,8 @@ export default defineEventHandler(async (event) => {
   const base = config.upstreamBase.replace(/\/$/, '')
   const url = `${base}${upstreamPath}`
 
-  const key = `api::${buildDegradationKey(event)}::${url}`
+  const scope = `${getLang(event)}::${getDeviceType(event)}`
+  const key = `api::${scope}::${url}`
 
   if (fail) {
     const stale = apiResponseCache.get(key)
